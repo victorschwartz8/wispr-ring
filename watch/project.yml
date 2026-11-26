@@ -1,0 +1,65 @@
+# Generate the Xcode project with: xcodegen   (brew install xcodegen)
+# Copy Local.xcconfig.example to Local.xcconfig and fill in your team + bundle ID first.
+#
+# Two targets, the same shape as Xcode's "Watch-only App" template:
+#   WisprWatch            empty iOS container (the App Store / TestFlight need one; it has no code
+#                         and doesn't appear on the iPhone)
+#   WisprWatch Watch App  the actual watchOS app
+name: WisprWatch
+options:
+  deploymentTarget:
+    watchOS: "10.0"
+    iOS: "17.0"
+configFiles:
+  Debug: Local.xcconfig
+  Release: Local.xcconfig
+settings:
+  base:
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "5"
+targets:
+  WisprWatch:
+    type: application.watchapp2-container
+    platform: iOS
+    dependencies:
+      - target: WisprWatch Watch App
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(WISPRWATCH_BUNDLE_ID)
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: NO
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        TARGETED_DEVICE_FAMILY: "1"
+  WisprWatch Watch App:
+    type: application
+    platform: watchOS
+    sources: [WisprWatch]
+    info:
+      path: WisprWatch/Info.plist
+      properties:
+        CFBundleDisplayName: WisprWatch
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKWatchOnly: true
+        NSBluetoothAlwaysUsageDescription: WisprWatch connects to the WisprRing helper on your Mac.
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(WISPRWATCH_BUNDLE_ID).watchkitapp
+        PRODUCT_NAME: WisprWatch Watch App
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "4"
+        ENABLE_PREVIEWS: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SKIP_INSTALL: YES
+schemes:
+  WisprWatch:
+    build:
+      targets:
+        WisprWatch: all
+        WisprWatch Watch App: all
+    archive:
+      config: Release

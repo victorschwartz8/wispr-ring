@@ -1,9 +1,10 @@
 // WisprRing helper for the F3 ring (switch on C):
-//   middle press  (Volume Up key)   -> F18, Wispr Flow's hands-free shortcut
+//   middle press  (Volume Up key)   -> Wispr Flow's hands-free shortcut
 //   middle double (fake double tap) -> Enter
 //   next/previous (fake swipes)     -> scroll up/down
 //   hold next (pinch in)            -> Escape (once per hold)
 //   hold previous (pinch out)       -> Select All + Delete, only in a text field
+// It also listens for the WisprWatch Apple Watch app over Bluetooth (see watch.swift).
 // It holds the ring exclusively so the volume key and fake touches never reach macOS.
 import Foundation
 import IOKit.hid
@@ -235,4 +236,5 @@ if openResult != kIOReturnSuccess {
     openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
     log("open (shared) result: \(String(format: "0x%08x", openResult))\(openResult == kIOReturnSuccess ? " (ok) - volume key will also reach macOS" : "")")
 }
+startWatchLink()
 CFRunLoopRun()

@@ -60,6 +60,40 @@ You need macOS 13 or later and the Xcode command line tools (`xcode-select --ins
 If you use Karabiner-Elements, set the F3 ring to ignored in its Devices settings,
 or Karabiner will hold the ring and WisprRing can't read it.
 
+## Apple Watch remote (WisprWatch)
+
+An optional Watch app that does the same job with one big button. Your voice still
+goes through the Mac's microphone; the Watch only sends tiny signed commands over
+Bluetooth to the helper.
+
+| | While Wispr is listening | After it's typed, or idle |
+|---|---|---|
+| Tap | Stop, type it out | Start talking |
+| Swipe right | Stop and send (waits for the text, then Enter) | Send (Enter) |
+| Swipe left | Cancel (Escape) | Clear the box (⌘A + Delete) |
+| Swipe up | Next Claude message box | Next Claude message box |
+| Turn the Crown | Scroll | Scroll |
+
+Setup:
+
+1. `./build.sh` makes a random key in `.watch-key` (never committed), gives it to the
+   helper and writes `watch/WisprWatch/Secret.swift` for the Watch app. Allow
+   **Bluetooth** for WisprRing when macOS asks.
+2. `cd watch && cp Local.xcconfig.example Local.xcconfig`, fill in your team ID and a
+   bundle ID, then `xcodegen` (`brew install xcodegen`) and open `WisprWatch.xcodeproj`.
+3. Run it on your Watch from Xcode (turn on Developer Mode on the Watch when asked).
+   Older Watches (Series 5 and earlier on watchOS 10) may never show up in newer
+   Xcode versions; install through TestFlight instead: archive the `WisprWatch` scheme
+   for "Any iOS Device" (the project wraps the Watch app in an empty iOS container,
+   which App Store Connect requires), upload it, add yourself to an internal TestFlight
+   group, then install from the TestFlight app on the iPhone.
+4. On the iPhone's Watch app → General → Return to Clock, choose **After 1 hour** and
+   turn on **Return to App** for WisprWatch, so raising your wrist shows the remote.
+
+Stop-and-send timing can be tuned with `stopSendSettleMs` (default 350),
+`stopSendTimeoutMs` (8000) and `stopSendBlindMs` (2000, used when the text box can't
+be read).
+
 ## Files
 
 - App: `~/Applications/WisprRing.app`

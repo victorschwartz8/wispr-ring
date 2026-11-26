@@ -1,0 +1,4 @@
+// Copy to Local.xcconfig (not committed) and fill in.
+// Team ID: the 10-character "OU" of your Apple Development certificate.
+DEVELOPMENT_TEAM = ABCDE12345
+WISPRWATCH_BUNDLE_ID = com.example.wisprwatch

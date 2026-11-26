@@ -1,0 +1,237 @@
+// The whole app: one big button.
+//   Tap            Ready -> Listening -> Typed -> Listening ... (Wispr hands-free on/off)
+//   Swipe right    Listening: stop and send   Ready/Typed: send (Enter)
+//   Swipe left     Listening: cancel (Escape) Ready/Typed: clear the box
+//   Swipe up       focus the next Claude message box (split view and other windows)
+//   Digital Crown  scroll
+import SwiftUI
+import WatchKit
+
+enum Phase { case ready, listening, typed }
+
+extension Color {
+    static let wisprYellow = Color(red: 1.0, green: 0.776, blue: 0.161)   // #FFC629
+    static let sendGreen = Color(red: 0.188, green: 0.820, blue: 0.345)  // #30D158
+    static let clearRed = Color(red: 1.0, green: 0.271, blue: 0.227)     // #FF453A
+}
+
+struct RemoteView: View {
+    @EnvironmentObject var link: Link
+    @State private var phase: Phase = .ready
+    @State private var startedAt = Date()
+    @State private var drag: CGFloat = 0
+    @State private var lift: CGFloat = 0      // swipe up: next Claude message box
+    @State private var armed = false          // past the commit point (haptic already played)
+    @State private var crown = 0.0
+    @State private var lastCrown = 0.0
+    @State private var scrollCarry = 0.0      // pixels waiting to be sent
+    @State private var scrollScheduled = false
+
+    private let buttonSize: CGFloat = 132
+    private let crownPixels = 14.0            // pixels scrolled per Crown "unit"
+
+    var body: some View {
+        GeometryReader { geo in
+            let threshold = geo.size.width * 0.32
+            ZStack {
+                reveal
+                VStack(spacing: 0) {
+                    header
+                    Spacer(minLength: 0)
+                    bigButton.offset(x: drag, y: lift)
+                    Spacer(minLength: 0)
+                    footer
+                }
+                .padding(.horizontal, 6)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            // One gesture for both tap and swipe, decided when the finger lifts, so a swipe
+            // can never also count as a tap (that restarted Wispr after a cancel or send).
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        let w = v.translation.width, h = v.translation.height
+                        // Upward swipe (decided by whichever direction moves first).
+                        if lift != 0 || (drag == 0 && h < -8 && abs(h) > abs(w)) {
+                            lift = min(-0.1, h * 0.6)
+                            let past = -h > threshold
+                            if past != armed { armed = past; if past { WKInterfaceDevice.current().play(.click) } }
+                            return
+                        }
+                        guard abs(w) > 8 || drag != 0 else { return }
+                        drag = w
+                        let past = abs(drag) > threshold
+                        if past != armed {
+                            armed = past
+                            if past { WKInterfaceDevice.current().play(.click) }
+                        }
+                    }
+                    .onEnded { v in
+                        let dx = v.translation.width
+                        let moved = max(abs(dx), abs(v.translation.height))
+                        defer { armed = false }
+                        if moved < 12 && drag == 0 && lift == 0 { tap(); return }
+                        if lift != 0 {
+                            if -v.translation.height > threshold {
+                                link.send(.nextBox)
+                                WKInterfaceDevice.current().play(.directionUp)
+                            }
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { lift = 0 }
+                            return
+                        }
+                        if abs(dx) > threshold {
+                            withAnimation(.easeOut(duration: 0.15)) { drag = dx > 0 ? geo.size.width : -geo.size.width }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                swiped(right: dx > 0)
+                                drag = 0
+                            }
+                        } else {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { drag = 0 }
+                        }
+                        armed = false
+                    }
+            )
+        }
+        .ignoresSafeArea(edges: .bottom)
+        .focusable()
+        .digitalCrownRotation($crown, from: -1_000_000, through: 1_000_000, by: 1,
+                              sensitivity: .high, isContinuous: true, isHapticFeedbackEnabled: false)
+        .onChange(of: crown) { _, newValue in
+            scrollCarry += (newValue - lastCrown) * crownPixels
+            lastCrown = newValue
+            scheduleScroll()
+        }
+        .background(Color.black)
+    }
+
+    // MARK: pieces
+
+    @ViewBuilder private var reveal: some View {
+        if drag > 0 {
+            Color.sendGreen.overlay(alignment: .leading) {
+                label(phase == .listening ? "Send" : "Send", system: "return", color: Color(red: 0.04, green: 0.18, blue: 0.09))
+                    .padding(.leading, 16)
+            }
+            .ignoresSafeArea()
+        } else if drag < 0 {
+            Color.clearRed.overlay(alignment: .trailing) {
+                label(phase == .listening ? "Cancel" : "Clear",
+                      system: phase == .listening ? "xmark" : "delete.left",
+                      color: Color(red: 0.23, green: 0.04, blue: 0.03))
+                    .padding(.trailing, 16)
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private func label(_ text: String, system: String, color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Image(systemName: system).font(.system(size: 22, weight: .bold))
+            Text(text).font(.system(size: 20, weight: .heavy))
+        }
+        .foregroundStyle(color)
+    }
+
+    private var header: some View {
+        HStack {
+            HStack(spacing: 4) {
+                Circle().frame(width: 7, height: 7)
+                Text(phase == .listening ? "Listening" : (link.connected ? "Mac" : "Connecting"))
+            }
+            .foregroundStyle(phase == .listening ? Color.wisprYellow : (link.connected ? Color.gray : Color.orange))
+            Spacer()
+            if phase == .listening {
+                TimelineView(.periodic(from: startedAt, by: 1)) { ctx in
+                    let s = Int(ctx.date.timeIntervalSince(startedAt))
+                    Text(String(format: "%d:%02d", s / 60, s % 60)).monospacedDigit()
+                }
+            }
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .opacity(drag == 0 ? 1 : 0)
+    }
+
+    @ViewBuilder private var bigButton: some View {
+        switch phase {
+        case .ready:
+            Circle().fill(Color(white: 0.17))
+                .frame(width: buttonSize, height: buttonSize)
+                .overlay(buttonContent(icon: "mic.fill", text: "Tap to talk", color: .white))
+        case .listening:
+            Circle().fill(Color.wisprYellow)
+                .frame(width: buttonSize, height: buttonSize)
+                .background(Circle().fill(Color.wisprYellow.opacity(0.22)).frame(width: buttonSize + 16, height: buttonSize + 16))
+                .overlay(buttonContent(icon: "waveform", text: "Tap to stop", color: .black))
+        case .typed:
+            Circle().fill(Color.black)
+                .overlay(Circle().stroke(Color.white, lineWidth: 3))
+                .frame(width: buttonSize, height: buttonSize)
+                .overlay(buttonContent(icon: "checkmark", text: "Typed", color: .white))
+        }
+    }
+
+    private func buttonContent(icon: String, text: String, color: Color) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 28, weight: .bold))
+            Text(text).font(.system(size: 14, weight: .bold))
+        }
+        .foregroundStyle(color)
+    }
+
+    private var footer: some View {
+        Group {
+            switch phase {
+            case .ready: Text("← clear · send →").foregroundStyle(.gray)
+            case .listening: Text("← cancel · send →").foregroundStyle(.gray)
+            case .typed: Text("← clear · send →").foregroundStyle(.white)
+            }
+        }
+        .font(.system(size: 12, design: .monospaced))
+        .padding(.bottom, 10)
+        .opacity(drag == 0 ? 1 : 0)
+    }
+
+    // MARK: actions
+
+    private func tap() {
+        link.send(.toggle)
+        switch phase {
+        case .ready, .typed:
+            phase = .listening
+            startedAt = Date()
+            WKInterfaceDevice.current().play(.start)
+        case .listening:
+            phase = .typed
+            WKInterfaceDevice.current().play(.stop)
+        }
+    }
+
+    private func swiped(right: Bool) {
+        switch (phase, right) {
+        case (.listening, true): link.send(.stopAndSend); WKInterfaceDevice.current().play(.success)
+        case (.listening, false): link.send(.escape); WKInterfaceDevice.current().play(.retry)
+        case (.typed, true): link.send(.enter); WKInterfaceDevice.current().play(.success)
+        case (.typed, false): link.send(.clear); WKInterfaceDevice.current().play(.retry)
+        case (.ready, true): link.send(.enter); WKInterfaceDevice.current().play(.success)
+        case (.ready, false): link.send(.clear); WKInterfaceDevice.current().play(.retry)
+        }
+        phase = .ready
+    }
+
+    // Send Crown movement in small batches (about 30 per second).
+    private func scheduleScroll() {
+        guard !scrollScheduled else { return }
+        scrollScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.033) {
+            scrollScheduled = false
+            // Turning the Crown up moves the page like a Watch list does: content goes up.
+            let units = Int((-scrollCarry / 4).rounded(.towardZero))
+            guard units != 0 else { return }
+            let clamped = max(-127, min(127, units))
+            scrollCarry += Double(clamped * 4)
+            link.send(.scroll, arg: Int8(clamped), reliable: false)
+            if abs(scrollCarry) >= 4 { scheduleScroll() }
+        }
+    }
+}

@@ -1,2 +1,7 @@
 .sign-id
 .DS_Store
+.watch-key
+watch/WisprWatch/Secret.swift
+watch/Local.xcconfig
+watch/*.xcodeproj
+watch/build/
