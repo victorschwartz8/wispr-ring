@@ -22,6 +22,10 @@ struct RemoteView: View {
     @State private var drag: CGFloat = 0
     @State private var lift: CGFloat = 0      // swipe up: next Claude message box
     @State private var armed = false          // past the commit point (haptic already played)
+    @GestureState private var touching = false
+    @State private var active = false         // a touch is in progress and not finished yet
+    @State private var consumed = false       // this touch already sent its swipe
+    @State private var lastTranslation = CGSize.zero
     @State private var crown = 0.0
     @State private var lastCrown = 0.0
     @State private var scrollCarry = 0.0      // pixels waiting to be sent
@@ -50,7 +54,15 @@ struct RemoteView: View {
             // can never also count as a tap (that restarted Wispr after a cancel or send).
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($touching) { _, state, _ in state = true }
                     .onChanged { v in
+                        let w0 = v.translation.width, h0 = v.translation.height
+                        if consumed {
+                            // This touch already sent its swipe; wait for a fresh touch.
+                            if max(abs(w0), abs(h0)) < 4 { consumed = false } else { return }
+                        }
+                        active = true
+                        lastTranslation = v.translation
                         let w = v.translation.width, h = v.translation.height
                         // Upward swipe (decided by whichever direction moves first).
                         if lift != 0 || (drag == 0 && h < -8 && abs(h) > abs(w)) {
@@ -66,32 +78,27 @@ struct RemoteView: View {
                             armed = past
                             if past { WKInterfaceDevice.current().play(.click) }
                         }
+                        // Reaching the screen edge sends right away. When a finger runs off the
+                        // edge, watchOS often never reports the touch ending, so waiting for the
+                        // lift left the screen stuck on Send or Clear.
+                        let x = v.location.x
+                        if past && (x < 10 || x > geo.size.width - 10 || abs(w) > geo.size.width * 0.62) {
+                            consumed = true
+                            finish(threshold: threshold, width: geo.size.width)
+                        }
                     }
                     .onEnded { v in
-                        let dx = v.translation.width
-                        let moved = max(abs(dx), abs(v.translation.height))
-                        defer { armed = false }
-                        if moved < 12 && drag == 0 && lift == 0 { tap(); return }
-                        if lift != 0 {
-                            if -v.translation.height > threshold {
-                                link.send(.nextBox)
-                                WKInterfaceDevice.current().play(.directionUp)
-                            }
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { lift = 0 }
-                            return
-                        }
-                        if abs(dx) > threshold {
-                            withAnimation(.easeOut(duration: 0.15)) { drag = dx > 0 ? geo.size.width : -geo.size.width }
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                                swiped(right: dx > 0)
-                                drag = 0
-                            }
-                        } else {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { drag = 0 }
-                        }
-                        armed = false
+                        lastTranslation = v.translation
+                        finish(threshold: threshold, width: geo.size.width)
                     }
             )
+            // watchOS sometimes cancels a touch instead of ending it (often when the finger
+            // slides off the screen edge mid-swipe). onEnded never runs then, which used to
+            // leave the screen stuck green or red. A cancelled touch now finishes the same way.
+            .onChange(of: touching) { _, now in
+                if !now { consumed = false }
+                if !now && active { finish(threshold: threshold, width: geo.size.width) }
+            }
         }
         .ignoresSafeArea(edges: .bottom)
         .focusable()
@@ -193,6 +200,34 @@ struct RemoteView: View {
     }
 
     // MARK: actions
+
+    // Called once per touch, when the finger lifts or watchOS cancels the touch.
+    private func finish(threshold: CGFloat, width: CGFloat) {
+        guard active else { return }
+        active = false
+        armed = false
+        let dx = lastTranslation.width, dy = lastTranslation.height
+        let moved = max(abs(dx), abs(dy))
+        if moved < 12 && drag == 0 && lift == 0 { tap(); return }
+        if lift != 0 {
+            if -dy > threshold {
+                link.send(.nextBox)
+                WKInterfaceDevice.current().play(.directionUp)
+            }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { lift = 0 }
+            return
+        }
+        if abs(dx) > threshold {
+            let right = dx > 0
+            withAnimation(.easeOut(duration: 0.15)) { drag = right ? width : -width }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                swiped(right: right)
+                drag = 0
+            }
+        } else {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { drag = 0 }
+        }
+    }
 
     private func tap() {
         link.send(.toggle)

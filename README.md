@@ -89,6 +89,8 @@ Setup:
    group, then install from the TestFlight app on the iPhone.
 4. On the iPhone's Watch app → General → Return to Clock, choose **After 1 hour** and
    turn on **Return to App** for WisprWatch, so raising your wrist shows the remote.
+5. Optional: add the **WisprWatch** complication (a yellow mic) to your watch face, or to
+   the Smart Stack's complications widget, for a one-tap way back to the remote.
 
 Stop-and-send timing can be tuned with `stopSendSettleMs` (default 350),
 `stopSendTimeoutMs` (8000) and `stopSendBlindMs` (2000, used when the text box can't
