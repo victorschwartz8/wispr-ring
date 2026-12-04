@@ -36,13 +36,33 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     }
 
     // Called when the app comes to the front, so the link is ready by the time you tap.
+    // watchOS drops the connection while the app sleeps, so this runs on every wrist raise.
+    // Fast path: connect straight to the Mac we used last time. In parallel, scan too,
+    // because macOS changes its Bluetooth address now and then and the old one stops working.
     func wake() {
         guard central.state == .poweredOn else { return }
-        if let p = peripheral, p.state == .connected || p.state == .connecting { return }
+        if let p = peripheral, p.state == .connected, command != nil { return }
         if let p = central.retrieveConnectedPeripherals(withServices: [Link.service]).first {
             attach(p); return
         }
-        central.scanForPeripherals(withServices: [Link.service])
+        if peripheral == nil, let id = Link.savedMac,
+           let p = central.retrievePeripherals(withIdentifiers: [id]).first {
+            attach(p)
+        }
+        if !central.isScanning { central.scanForPeripherals(withServices: [Link.service]) }
+    }
+
+    // Called when the app goes to sleep: hang up cleanly, so the next wake starts
+    // reconnecting right away instead of first waiting to learn the old link died.
+    func sleep() {
+        central.stopScan()
+        if let p = peripheral { central.cancelPeripheralConnection(p) }
+        reset()
+    }
+
+    private static var savedMac: UUID? {
+        get { UserDefaults.standard.string(forKey: "macPeripheral").flatMap(UUID.init) }
+        set { UserDefaults.standard.set(newValue?.uuidString, forKey: "macPeripheral") }
     }
 
     /// reliable: queue it if we're not connected yet (taps and swipes); scrolls are just dropped.
@@ -72,7 +92,7 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     }
 
     private func attach(_ p: CBPeripheral) {
-        central.stopScan()
+        if let old = peripheral, old.identifier != p.identifier { central.cancelPeripheralConnection(old) }
         peripheral = p
         p.delegate = self
         central.connect(p)
@@ -90,18 +110,27 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     }
     func centralManager(_ c: CBCentralManager, didDiscover p: CBPeripheral,
                         advertisementData: [String: Any], rssi: NSNumber) {
+        if let cur = peripheral, cur.identifier == p.identifier { return }   // already on it
+        if let cur = peripheral, cur.state == .connected { return }
         attach(p)
     }
     func centralManager(_ c: CBCentralManager, didConnect p: CBPeripheral) {
+        c.stopScan()
+        if let other = peripheral, other.identifier != p.identifier { c.cancelPeripheralConnection(other) }
+        peripheral = p
+        p.delegate = self
+        Link.savedMac = p.identifier
         p.discoverServices([Link.service])
     }
     func centralManager(_ c: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
+        guard peripheral?.identifier == p.identifier else { return }
         reset()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.wake() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.wake() }
     }
     func centralManager(_ c: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
+        guard peripheral?.identifier == p.identifier else { return }   // an old link we hung up on
         reset()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.wake() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.wake() }
     }
 
     // MARK: CBPeripheralDelegate
