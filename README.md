@@ -74,6 +74,9 @@ Bluetooth to the helper.
 | Swipe up | Next Claude message box | Next Claude message box |
 | Turn the Crown | Scroll | Scroll |
 
+In Claude, the Crown scrolls the conversation of the box you're typing in (the pointer
+moves over that pane once), not whatever is under the pointer.
+
 Setup:
 
 1. `./build.sh` makes a random key in `.watch-key` (never committed), gives it to the

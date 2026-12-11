@@ -161,10 +161,36 @@ func nextClaudeBox(back: Bool) {
     log("ACTION next box -> \(target + 1) of \(boxes.count)")
 }
 
+// Where a Crown scroll should land: the conversation above the focused Claude message box,
+// if Claude is in front and you're typing in one of its boxes. nil = scroll under the pointer.
+func claudeScrollTarget() -> CGPoint? {
+    guard let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == claudeBundleID else { return nil }
+    let appEl = AXUIElementCreateApplication(app.processIdentifier)
+    guard let f = axAttr(appEl, kAXFocusedUIElementAttribute as String),
+          CFGetTypeID(f) == AXUIElementGetTypeID() else { return nil }
+    let box = f as! AXUIElement
+    guard (axAttr(box, kAXRoleAttribute as String) as? String) == "AXTextArea", isClaudeMessageBox(box) else { return nil }
+    var size = CGSize.zero
+    if let v = axAttr(box, kAXSizeAttribute as String), CFGetTypeID(v) == AXValueGetTypeID() {
+        AXValueGetValue(v as! AXValue, .cgSize, &size)
+    }
+    let origin = axPoint(box)
+    guard size.width > 0 else { return nil }
+    // The pointer is already over this pane's conversation: leave it where it is.
+    if let here = CGEvent(source: nil)?.location,
+       here.x >= origin.x, here.x <= origin.x + size.width, here.y < origin.y { return nil }
+    return CGPoint(x: origin.x + size.width / 2, y: max(0, origin.y - 200))
+}
+
 func scrollPixels(_ px: Int) {
     let signed = flipScroll ? -px : px
-    CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
-            wheel1: Int32(signed), wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+    guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                           wheel1: Int32(signed), wheel2: 0, wheel3: 0) else { return }
+    // macOS scrolls whatever is under the event's location (and moves the pointer there),
+    // so aim at the pane you're typing in. After the first event the pointer is over that
+    // pane, and later scrolls leave it alone.
+    if let target = claudeScrollTarget() { ev.location = target }
+    ev.post(tap: .cghidEventTap)
 }
 
 // ---- Bluetooth peripheral ----
