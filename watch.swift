@@ -111,6 +111,12 @@ func axPoint(_ e: AXUIElement) -> CGPoint {
     return p
 }
 
+func isClaudeMessageBox(_ e: AXUIElement) -> Bool {
+    if let classes = axAttr(e, "AXDOMClassList") as? [String], classes.contains("ProseMirror") { return true }
+    let label = ((axAttr(e, kAXDescriptionAttribute as String) as? String) ?? "").lowercased()
+    return label == "prompt" || label.contains("prompt to claude") || label.contains("reply to claude")
+}
+
 func nextClaudeBox(back: Bool) {
     guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == claudeBundleID }) else {
         log("next box: Claude isn't running"); NSSound.beep(); return
@@ -120,8 +126,10 @@ func nextClaudeBox(back: Bool) {
     var boxes: [(el: AXUIElement, win: AXUIElement)] = []
     func walk(_ e: AXUIElement, _ win: AXUIElement, _ depth: Int) {
         guard depth < 45 else { return }
+        // Every Claude message box (Code's "Prompt", Chat's "Write your prompt/reply to Claude")
+        // is the same rich-text editor underneath, so match that rather than the label.
         if (axAttr(e, kAXRoleAttribute as String) as? String) == "AXTextArea",
-           (axAttr(e, kAXDescriptionAttribute as String) as? String) == "Prompt" {
+           isClaudeMessageBox(e) {
             boxes.append((e, win)); return
         }
         for k in (axAttr(e, kAXChildrenAttribute as String) as? [AXUIElement]) ?? [] { walk(k, win, depth + 1) }
@@ -194,24 +202,27 @@ final class WatchLink: NSObject, CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ p: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        // Act first, then confirm: the Watch only uses the answer to spot commands that failed.
+        var ok = true
         for r in requests {
-            if let v = r.value { handle(v) }
+            if let v = r.value { ok = handle(v) && ok } else { ok = false }
         }
-        if let first = requests.first { p.respond(to: first, withResult: .success) }
+        if let first = requests.first { p.respond(to: first, withResult: ok ? .success : .unlikelyError) }
     }
 
-    func handle(_ d: Data) {
+    @discardableResult
+    func handle(_ d: Data) -> Bool {
         let b = [UInt8](d)
-        guard b.count == 26 else { log("watch: bad packet length \(b.count)"); return }
+        guard b.count == 26 else { log("watch: bad packet length \(b.count)"); return false }
         let body = Data(b[0..<10])
         let mac = Data(b[10..<26])
         let expect = Data(HMAC<SHA256>.authenticationCode(for: body, using: key)).prefix(16)
-        guard mac == expect else { log("watch: rejected packet (bad signature)"); return }
+        guard mac == expect else { log("watch: rejected packet (bad signature)"); return false }
         let counter = b[2..<10].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-        guard counter > lastCounter else { log("watch: rejected packet (replayed)"); return }
+        guard counter > lastCounter else { log("watch: rejected packet (replayed)"); return false }
         lastCounter = counter
         prefs.set(Int64(bitPattern: counter), forKey: "watchLastCounter")
-        guard let cmd = WatchCommand(rawValue: b[0]) else { log("watch: unknown command \(b[0])"); return }
+        guard let cmd = WatchCommand(rawValue: b[0]) else { log("watch: unknown command \(b[0])"); return false }
         let arg = Int(Int8(bitPattern: b[1]))
         if cmd != .scroll { log("watch: \(cmd)") }
         switch cmd {
@@ -223,6 +234,7 @@ final class WatchLink: NSObject, CBPeripheralManagerDelegate {
         case .scroll: scrollPixels(arg * 4)
         case .nextBox: nextClaudeBox(back: arg == 1)
         }
+        return true
     }
 }
 

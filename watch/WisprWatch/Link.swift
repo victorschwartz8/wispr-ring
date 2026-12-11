@@ -18,7 +18,10 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var command: CBCharacteristic?
-    private var pending: [(packet: Data, at: Date)] = []
+    private var pending: [(packet: Data, at: Date, onFail: (() -> Void)?)] = []
+    // Commands written and waiting for the Mac's confirmation, oldest first.
+    private var inFlight: [(id: Int, onFail: (() -> Void)?)] = []
+    private var nextID = 0
     private let key: SymmetricKey
     private var lastCounter: UInt64 = 0
 
@@ -66,7 +69,8 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     }
 
     /// reliable: queue it if we're not connected yet (taps and swipes); scrolls are just dropped.
-    func send(_ cmd: Command, arg: Int8 = 0, reliable: Bool = true) {
+    /// onFail runs (on the main queue) if the command doesn't reach the Mac.
+    func send(_ cmd: Command, arg: Int8 = 0, reliable: Bool = true, onFail: (() -> Void)? = nil) {
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         let counter = max(now, lastCounter + 1)
         lastCounter = counter
@@ -75,20 +79,45 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         let mac = Data(HMAC<SHA256>.authenticationCode(for: body, using: key)).prefix(16)
         let packet = body + mac
         if let p = peripheral, let ch = command, p.state == .connected {
-            p.writeValue(packet, for: ch, type: reliable ? .withResponse : .withoutResponse)
+            if reliable { write(packet, p, ch, onFail) } else { p.writeValue(packet, for: ch, type: .withoutResponse) }
         } else if reliable {
-            pending.append((packet, Date()))
+            pending.append((packet, Date(), onFail))
             wake()
+            // Not connected within 4 s: give up rather than fire it late.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+                guard let self, let i = self.pending.firstIndex(where: { $0.packet == packet }) else { return }
+                self.pending.remove(at: i)
+                onFail?()
+            }
+        }
+    }
+
+    // Write and wait for the Mac to confirm. No answer in 1.5 s means the link is dead
+    // even though it still looks connected (watchOS can drop it while the screen is dimmed),
+    // so report the failure and reconnect.
+    private func write(_ packet: Data, _ p: CBPeripheral, _ ch: CBCharacteristic, _ onFail: (() -> Void)?) {
+        nextID += 1
+        let id = nextID
+        inFlight.append((id, onFail))
+        p.writeValue(packet, for: ch, type: .withResponse)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, let i = self.inFlight.firstIndex(where: { $0.id == id }) else { return }
+            self.inFlight.remove(at: i)
+            onFail?()
+            if let p = self.peripheral { self.central.cancelPeripheralConnection(p) }
+            self.reset()
+            self.wake()
         }
     }
 
     private func flush() {
         guard let p = peripheral, let ch = command else { return }
         // Anything older than 4 seconds is stale; don't fire it late.
-        for item in pending where Date().timeIntervalSince(item.at) < 4 {
-            p.writeValue(item.packet, for: ch, type: .withResponse)
-        }
+        let items = pending
         pending.removeAll()
+        for item in items {
+            if Date().timeIntervalSince(item.at) < 4 { write(item.packet, p, ch, item.onFail) } else { item.onFail?() }
+        }
     }
 
     private func attach(_ p: CBPeripheral) {
@@ -99,6 +128,9 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     }
 
     private func reset() {
+        let lost = inFlight
+        inFlight.removeAll()
+        lost.forEach { $0.onFail?() }
         connected = false
         command = nil
         peripheral = nil
@@ -143,5 +175,10 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         command = ch
         connected = true
         flush()
+    }
+    func peripheral(_ p: CBPeripheral, didWriteValueFor ch: CBCharacteristic, error: Error?) {
+        guard !inFlight.isEmpty else { return }
+        let done = inFlight.removeFirst()
+        if error != nil { done.onFail?() }
     }
 }

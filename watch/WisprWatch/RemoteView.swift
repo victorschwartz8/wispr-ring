@@ -7,7 +7,7 @@
 import SwiftUI
 import WatchKit
 
-enum Phase { case ready, listening, typed }
+enum Phase: String { case ready, listening, typed }
 
 extension Color {
     static let wisprYellow = Color(red: 1.0, green: 0.776, blue: 0.161)   // #FFC629
@@ -17,8 +17,11 @@ extension Color {
 
 struct RemoteView: View {
     @EnvironmentObject var link: Link
-    @State private var phase: Phase = .ready
-    @State private var startedAt = Date()
+    // Saved, so the screen survives watchOS restarting the app while you talk
+    // (it used to come back on Ready, and swipe right then sent Enter instead of stop and send).
+    @AppStorage("phase") private var phase: Phase = .ready
+    @AppStorage("startedAt") private var startedAtStamp: Double = 0
+    private var startedAt: Date { Date(timeIntervalSince1970: startedAtStamp) }
     @State private var drag: CGFloat = 0
     @State private var lift: CGFloat = 0      // swipe up: next Claude message box
     @State private var armed = false          // past the commit point (haptic already played)
@@ -110,6 +113,10 @@ struct RemoteView: View {
             scheduleScroll()
         }
         .background(Color.black)
+        .onAppear {
+            // A saved "listening" from long ago is stale (Wispr has surely stopped by now).
+            if phase != .ready && Date().timeIntervalSince(startedAt) > 15 * 60 { phase = .ready }
+        }
     }
 
     // MARK: pieces
@@ -211,7 +218,7 @@ struct RemoteView: View {
         if moved < 12 && drag == 0 && lift == 0 { tap(); return }
         if lift != 0 {
             if -dy > threshold {
-                link.send(.nextBox)
+                link.send(.nextBox) { WKInterfaceDevice.current().play(.failure) }
                 WKInterfaceDevice.current().play(.directionUp)
             }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { lift = 0 }
@@ -229,12 +236,19 @@ struct RemoteView: View {
         }
     }
 
+    // A command that never reached the Mac: put the screen back and buzz.
+    private func failed(back to: Phase) {
+        phase = to
+        WKInterfaceDevice.current().play(.failure)
+    }
+
     private func tap() {
-        link.send(.toggle)
+        let before = phase
+        link.send(.toggle) { failed(back: before) }
         switch phase {
         case .ready, .typed:
             phase = .listening
-            startedAt = Date()
+            startedAtStamp = Date().timeIntervalSince1970
             WKInterfaceDevice.current().play(.start)
         case .listening:
             phase = .typed
@@ -243,13 +257,13 @@ struct RemoteView: View {
     }
 
     private func swiped(right: Bool) {
+        let before = phase
+        let fail = { failed(back: before) }
         switch (phase, right) {
-        case (.listening, true): link.send(.stopAndSend); WKInterfaceDevice.current().play(.success)
-        case (.listening, false): link.send(.escape); WKInterfaceDevice.current().play(.retry)
-        case (.typed, true): link.send(.enter); WKInterfaceDevice.current().play(.success)
-        case (.typed, false): link.send(.clear); WKInterfaceDevice.current().play(.retry)
-        case (.ready, true): link.send(.enter); WKInterfaceDevice.current().play(.success)
-        case (.ready, false): link.send(.clear); WKInterfaceDevice.current().play(.retry)
+        case (.listening, true): link.send(.stopAndSend, onFail: fail); WKInterfaceDevice.current().play(.success)
+        case (.listening, false): link.send(.escape, onFail: fail); WKInterfaceDevice.current().play(.retry)
+        case (.typed, true), (.ready, true): link.send(.enter, onFail: fail); WKInterfaceDevice.current().play(.success)
+        case (.typed, false), (.ready, false): link.send(.clear, onFail: fail); WKInterfaceDevice.current().play(.retry)
         }
         phase = .ready
     }
