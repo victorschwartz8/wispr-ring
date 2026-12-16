@@ -7,13 +7,19 @@ import Foundation
 
 enum Command: UInt8 {
     case toggle = 1, stopAndSend = 2, enter = 3, escape = 4, clear = 5, scroll = 6, nextBox = 7
+    case move = 8, click = 9, button = 10   // trackpad mode
 }
 
 final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     static let service = CBUUID(string: "8E1F0001-4B7A-4C2E-9D3B-57A1C0DE5E11")
     static let commandChar = CBUUID(string: "8E1F0002-4B7A-4C2E-9D3B-57A1C0DE5E11")
+    static let statusChar = CBUUID(string: "8E1F0003-4B7A-4C2E-9D3B-57A1C0DE5E11")
 
     @Published var connected = false
+    /// What the Mac sees: is Wispr really listening? nil = unknown (not connected, or an older helper).
+    @Published var wisprListening: Bool?
+    /// Called on every command sent (keeps the background window open).
+    var onUse: (() -> Void)?
 
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
@@ -63,6 +69,14 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         reset()
     }
 
+    /// Room to send a trackpad move right now. When Bluetooth is busy, the trackpad keeps
+    /// adding up the movement and sends it a moment later, instead of piling up a queue
+    /// of old moves that would make the pointer lag behind.
+    var canStream: Bool {
+        guard let p = peripheral, command != nil, p.state == .connected else { return false }
+        return p.canSendWriteWithoutResponse
+    }
+
     private static var savedMac: UUID? {
         get { UserDefaults.standard.string(forKey: "macPeripheral").flatMap(UUID.init) }
         set { UserDefaults.standard.set(newValue?.uuidString, forKey: "macPeripheral") }
@@ -70,11 +84,12 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
 
     /// reliable: queue it if we're not connected yet (taps and swipes); scrolls are just dropped.
     /// onFail runs (on the main queue) if the command doesn't reach the Mac.
-    func send(_ cmd: Command, arg: Int8 = 0, reliable: Bool = true, onFail: (() -> Void)? = nil) {
+    func send(_ cmd: Command, arg: Int8 = 0, arg2: Int8 = 0, reliable: Bool = true, onFail: (() -> Void)? = nil) {
+        onUse?()
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         let counter = max(now, lastCounter + 1)
         lastCounter = counter
-        var body = Data([cmd.rawValue, UInt8(bitPattern: arg)])
+        var body = Data([cmd.rawValue, UInt8(bitPattern: arg), UInt8(bitPattern: arg2)])
         for shift in stride(from: 56, through: 0, by: -8) { body.append(UInt8((counter >> UInt64(shift)) & 0xFF)) }
         let mac = Data(HMAC<SHA256>.authenticationCode(for: body, using: key)).prefix(16)
         let packet = body + mac
@@ -132,6 +147,7 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
         inFlight.removeAll()
         lost.forEach { $0.onFail?() }
         connected = false
+        wisprListening = nil
         command = nil
         peripheral = nil
     }
@@ -168,13 +184,20 @@ final class Link: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeriph
     // MARK: CBPeripheralDelegate
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
         guard let svc = p.services?.first(where: { $0.uuid == Link.service }) else { return }
-        p.discoverCharacteristics([Link.commandChar], for: svc)
+        p.discoverCharacteristics([Link.commandChar, Link.statusChar], for: svc)
     }
     func peripheral(_ p: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
         guard let ch = service.characteristics?.first(where: { $0.uuid == Link.commandChar }) else { return }
         command = ch
+        if let st = service.characteristics?.first(where: { $0.uuid == Link.statusChar }) {
+            p.setNotifyValue(true, for: st)   // the Mac sends the current status right away, then each change
+        }
         connected = true
         flush()
+    }
+    func peripheral(_ p: CBPeripheral, didUpdateValueFor ch: CBCharacteristic, error: Error?) {
+        guard ch.uuid == Link.statusChar, error == nil, let b = ch.value?.first else { return }
+        wisprListening = b == 1
     }
     func peripheral(_ p: CBPeripheral, didWriteValueFor ch: CBCharacteristic, error: Error?) {
         guard !inFlight.isEmpty else { return }

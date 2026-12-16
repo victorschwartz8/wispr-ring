@@ -3,6 +3,7 @@
 //   Swipe right    Listening: stop and send   Ready/Typed: send (Enter)
 //   Swipe left     Listening: cancel (Escape) Ready/Typed: clear the box
 //   Swipe up       focus the next Claude message box (split view and other windows)
+//   Swipe down     trackpad mode (TrackpadView)
 //   Digital Crown  scroll
 import SwiftUI
 import WatchKit
@@ -17,13 +18,18 @@ extension Color {
 
 struct RemoteView: View {
     @EnvironmentObject var link: Link
+    var openTrackpad: () -> Void = {}
     // Saved, so the screen survives watchOS restarting the app while you talk
     // (it used to come back on Ready, and swipe right then sent Enter instead of stop and send).
     @AppStorage("phase") private var phase: Phase = .ready
     @AppStorage("startedAt") private var startedAtStamp: Double = 0
+    // Wispr takes ~0.3-0.5 s to grab the mic after a tap (and a moment to let go), so for a
+    // short while after a tap the Mac's status is allowed to lag behind the screen.
+    @State private var startGraceUntil = Date.distantPast
+    @State private var stopGraceUntil = Date.distantPast
     private var startedAt: Date { Date(timeIntervalSince1970: startedAtStamp) }
     @State private var drag: CGFloat = 0
-    @State private var lift: CGFloat = 0      // swipe up: next Claude message box
+    @State private var lift: CGFloat = 0      // swipe up: next Claude message box; down: trackpad
     @State private var armed = false          // past the commit point (haptic already played)
     @GestureState private var touching = false
     @State private var active = false         // a touch is in progress and not finished yet
@@ -67,11 +73,20 @@ struct RemoteView: View {
                         active = true
                         lastTranslation = v.translation
                         let w = v.translation.width, h = v.translation.height
-                        // Upward swipe (decided by whichever direction moves first).
-                        if lift != 0 || (drag == 0 && h < -8 && abs(h) > abs(w)) {
-                            lift = min(-0.1, h * 0.6)
-                            let past = -h > threshold
+                        // Up or down swipe (decided by whichever direction moves first).
+                        if lift != 0 || (drag == 0 && abs(h) > 8 && abs(h) > abs(w)) {
+                            lift = h * 0.6
+                            if lift == 0 { lift = 0.1 }
+                            let past = abs(h) > threshold
                             if past != armed { armed = past; if past { WKInterfaceDevice.current().play(.click) } }
+                            // Same as sideways: reaching the edge counts as letting go.
+                            let y = v.location.y
+                            // (The finger often leaves the screen before it gets near the bottom
+                            // edge, so a long enough swipe also counts.)
+                            if past && (y < 24 || y > geo.size.height - 24 || abs(h) > geo.size.height * 0.42) {
+                                consumed = true
+                                finish(threshold: threshold, width: geo.size.width)
+                            }
                             return
                         }
                         guard abs(w) > 8 || drag != 0 else { return }
@@ -113,9 +128,13 @@ struct RemoteView: View {
             scheduleScroll()
         }
         .background(Color.black)
+        // The Mac knows whether Wispr is really listening (it holds the mic); follow it.
+        .onChange(of: link.wisprListening) { _, now in applyMacStatus(now) }
         .onAppear {
             // A saved "listening" from long ago is stale (Wispr has surely stopped by now).
             if phase != .ready && Date().timeIntervalSince(startedAt) > 15 * 60 { phase = .ready }
+            // Back from the trackpad: catch up with whatever Wispr did meanwhile.
+            applyMacStatus(link.wisprListening)
         }
     }
 
@@ -220,6 +239,11 @@ struct RemoteView: View {
             if -dy > threshold {
                 link.send(.nextBox) { WKInterfaceDevice.current().play(.failure) }
                 WKInterfaceDevice.current().play(.directionUp)
+            } else if dy > threshold {
+                WKInterfaceDevice.current().play(.directionDown)
+                lift = 0
+                openTrackpad()
+                return
             }
             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { lift = 0 }
             return
@@ -242,15 +266,33 @@ struct RemoteView: View {
         WKInterfaceDevice.current().play(.failure)
     }
 
+    private func applyMacStatus(_ listening: Bool?) {
+        guard let listening else { return }
+        if listening {
+            if phase != .listening && Date() > stopGraceUntil {
+                phase = .listening
+                startedAtStamp = Date().timeIntervalSince1970
+            }
+        } else if phase == .listening && Date() > startGraceUntil {
+            phase = .typed   // Wispr stopped (from the keyboard, a time limit, ...)
+        }
+    }
+
     private func tap() {
         let before = phase
         link.send(.toggle) { failed(back: before) }
         switch phase {
         case .ready, .typed:
+            startGraceUntil = Date().addingTimeInterval(1.6)
+            // If Wispr still hasn't taken the mic by then, it didn't start.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.7) {
+                if phase == .listening && link.wisprListening == false { failed(back: before) }
+            }
             phase = .listening
             startedAtStamp = Date().timeIntervalSince1970
             WKInterfaceDevice.current().play(.start)
         case .listening:
+            stopGraceUntil = Date().addingTimeInterval(0.8)
             phase = .typed
             WKInterfaceDevice.current().play(.stop)
         }

@@ -5,3 +5,4 @@ watch/WisprWatch/Secret.swift
 watch/Local.xcconfig
 watch/*.xcodeproj
 watch/build/
+research/

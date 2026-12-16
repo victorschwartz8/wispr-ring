@@ -57,6 +57,13 @@ You need macOS 13 or later and the Xcode command line tools (`xcode-select --ins
    **Control+Option+W on your keyboard**. Wispr's recorder is too slow to catch the
    ring's combo, but the ring triggers it fine once it's set.
 
+**Using Granola instead of Wispr Flow:** in Granola → Settings → Voice typing → Keyboard
+shortcuts, set **Hands-free** to **Control+Option+G**. Then click the Watch icon in the Mac's
+menu bar and choose **Granola**. Pick **Wispr Flow** there to go back; it applies right away,
+with no restart. Each app keeps its own shortcut, so both can stay set up. From a script:
+`~/Applications/WisprRing.app/Contents/MacOS/WisprRing --use granola` (or `wispr`).
+Granola also uses the mic to record meetings, so the Watch shows "Listening" during one.
+
 If you use Karabiner-Elements, set the F3 ring to ignored in its Devices settings,
 or Karabiner will hold the ring and WisprRing can't read it.
 
@@ -72,10 +79,22 @@ Bluetooth to the helper.
 | Swipe right | Stop and send (waits for the text, then Enter) | Send (Enter) |
 | Swipe left | Cancel (Escape) | Clear the box (⌘A + Delete) |
 | Swipe up | Next Claude message box | Next Claude message box |
+| Swipe down | Trackpad mode | Trackpad mode |
 | Turn the Crown | Scroll | Scroll |
 
 In Claude, the Crown scrolls the conversation of the box you're typing in (the pointer
 moves over that pane once), not whatever is under the pointer.
+
+**Trackpad mode** (swipe down): the whole screen moves the Mac's pointer.
+
+| Gesture | Does |
+|---|---|
+| Slide | Move the pointer (faster slides go farther) |
+| Tap / two taps | Click / double-click, wherever the pointer is |
+| Hold until the tick, then slide | Drag; lift to drop |
+| Hold until the tick, then lift | Right-click |
+| Turn the Crown | Scroll under the pointer |
+| Done, or 10 s untouched | Back to the remote (Wispr keeps listening if it was) |
 
 Setup:
 
@@ -114,6 +133,8 @@ defaults write local.wisprring swapHolds -int 1        # swap the two holds (Esc
 defaults write local.wisprring clearOnlyInText -int 0  # let clear run outside text fields (risky)
 defaults write local.wisprring wisprKeyCode -int 13    # Wispr key's macOS key code (13 = W)
 defaults write local.wisprring wisprModifiers -int 3   # 1 control + 2 option + 4 command + 8 shift
+defaults write local.wisprring granolaKeyCode -int 5   # Granola key's macOS key code (5 = G)
+defaults write local.wisprring granolaModifiers -int 3 # same numbering as above
 launchctl kickstart -k gui/$(id -u)/local.wisprring    # restart to apply
 ```
 

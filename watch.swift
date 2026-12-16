@@ -1,8 +1,9 @@
 // Apple Watch link: the helper advertises a small Bluetooth service and the
 // WisprWatch app sends it signed one-byte commands.
 //
-// Packet (26 bytes): cmd(1) arg(1) counter(8, big-endian) mac(16)
-//   mac = first 16 bytes of HMAC-SHA256(key, cmd|arg|counter)
+// Packet (27 bytes): cmd(1) arg(1) arg2(1) counter(8, big-endian) mac(16)
+//   mac = first 16 bytes of HMAC-SHA256(key, cmd|arg|arg2|counter)
+//   (Older Watch builds send 26 bytes, without arg2.)
 //   counter must always increase (the Watch uses milliseconds since 1970),
 //   so a recorded packet can't be replayed.
 // The key is 32 random bytes made by build.sh, stored in defaults as watchKey (hex)
@@ -11,18 +12,103 @@ import Foundation
 import CoreBluetooth
 import CryptoKit
 import AppKit
+import CoreAudio
 
 let watchServiceUUID = CBUUID(string: "8E1F0001-4B7A-4C2E-9D3B-57A1C0DE5E11")
 let watchCommandUUID = CBUUID(string: "8E1F0002-4B7A-4C2E-9D3B-57A1C0DE5E11")
+let watchStatusUUID = CBUUID(string: "8E1F0003-4B7A-4C2E-9D3B-57A1C0DE5E11")   // 1 byte: 1 = dictation app listening
+
+// ---- Real status: the dictation app is listening while one of its processes holds the mic ----
+// (Wispr's helper grabs the mic ~0.3 s after the hotkey and lets go ~0.15 s after stopping.
+// Siri's "Hey Siri" listener also holds the mic all the time, so look only at the chosen app's processes.)
+func dictationIsListening() -> Bool {
+    let bundle = DictationApp.current.bundlePath
+    var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
+                                          mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    let sys = AudioObjectID(kAudioObjectSystemObject)
+    guard AudioObjectGetPropertyDataSize(sys, &addr, 0, nil, &size) == noErr, size > 0 else { return false }
+    var objs = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(sys, &addr, 0, nil, &size, &objs) == noErr else { return false }
+    for o in objs {
+        var a = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyIsRunningInput,
+                                           mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var input: UInt32 = 0; var s = UInt32(4)
+        guard AudioObjectGetPropertyData(o, &a, 0, nil, &s, &input) == noErr, input != 0 else { continue }
+        var pid: pid_t = 0; s = UInt32(MemoryLayout<pid_t>.size)
+        a.mSelector = kAudioProcessPropertyPID
+        guard AudioObjectGetPropertyData(o, &a, 0, nil, &s, &pid) == noErr else { continue }
+        var buf = [CChar](repeating: 0, count: 4096)
+        if proc_pidpath(pid, &buf, UInt32(buf.count)) > 0, String(cString: buf).contains(bundle) { return true }
+    }
+    return false
+}
 
 enum WatchCommand: UInt8 {
-    case toggle = 1        // Wispr hands-free on/off
-    case stopAndSend = 2   // stop Wispr, wait for the text to land, then Enter
+    case toggle = 1        // hands-free dictation on/off
+    case stopAndSend = 2   // stop dictating, wait for the text to land, then Enter
     case enter = 3
     case escape = 4
     case clear = 5         // Select All + Delete, text fields only
     case scroll = 6        // arg = signed pixels / 4 (positive = up)
     case nextBox = 7       // focus the next Claude message box (arg 1 = previous)
+    case move = 8          // trackpad: move the pointer by arg, arg2 pixels
+    case click = 9         // trackpad: arg 0 = click, 1 = right-click, 2 = second click of a double-click
+    case button = 10       // trackpad: arg 1 = press the button (start a drag), 0 = let go
+}
+
+// ---- Trackpad mode: the Watch screen moves the Mac's pointer ----
+var mouseHeld = false
+var lastTrackpadPacket = Date()
+
+func pointerLocation() -> CGPoint { CGEvent(source: nil)?.location ?? .zero }
+
+// Keep the pointer on a screen: inside one already, or pulled to the nearest edge of the closest.
+func onScreen(_ p: CGPoint) -> CGPoint {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16); var n: UInt32 = 0
+    CGGetActiveDisplayList(16, &ids, &n)
+    let frames = ids.prefix(Int(n)).map { CGDisplayBounds($0) }
+    if frames.isEmpty || frames.contains(where: { $0.contains(p) }) { return p }
+    func clamp(_ r: CGRect) -> CGPoint {
+        CGPoint(x: min(max(p.x, r.minX), r.maxX - 1), y: min(max(p.y, r.minY), r.maxY - 1))
+    }
+    return frames.map(clamp).min { hypot($0.x - p.x, $0.y - p.y) < hypot($1.x - p.x, $1.y - p.y) }!
+}
+
+func movePointer(dx: Int, dy: Int) {
+    let from = pointerLocation()
+    let to = onScreen(CGPoint(x: from.x + CGFloat(dx), y: from.y + CGFloat(dy)))
+    CGEvent(mouseEventSource: nil, mouseType: mouseHeld ? .leftMouseDragged : .mouseMoved,
+            mouseCursorPosition: to, mouseButton: .left)?.post(tap: .cghidEventTap)
+}
+
+func clickPointer(_ kind: Int) {
+    let p = pointerLocation()
+    let right = kind == 1
+    for type: CGEventType in right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
+        let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p,
+                        mouseButton: right ? .right : .left)
+        e?.setIntegerValueField(.mouseEventClickState, value: kind == 2 ? 2 : 1)
+        e?.post(tap: .cghidEventTap)
+    }
+}
+
+func setButton(down: Bool) {
+    guard down != mouseHeld else { return }
+    mouseHeld = down
+    CGEvent(mouseEventSource: nil, mouseType: down ? .leftMouseDown : .leftMouseUp,
+            mouseCursorPosition: pointerLocation(), mouseButton: .left)?.post(tap: .cghidEventTap)
+    if down { checkStuckButton() }
+}
+
+// If the Watch goes quiet in the middle of a drag (link lost, app closed), let go after 20 s
+// so the Mac isn't left with the button held down.
+func checkStuckButton() {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        guard mouseHeld else { return }
+        if Date().timeIntervalSince(lastTrackpadPacket) > 20 { log("trackpad: no word from the Watch, letting go"); setButton(down: false) }
+        else { checkStuckButton() }
+    }
 }
 
 func hexToData(_ hex: String) -> Data? {
@@ -37,7 +123,7 @@ func hexToData(_ hex: String) -> Data? {
     return d
 }
 
-// ---- Stop and send: press Enter once Wispr's text has landed in the box ----
+// ---- Stop and send: press Enter once the dictated text has landed in the box ----
 func focusedValue() -> String? {
     var v: CFTypeRef?
     guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &v) == .success,
@@ -68,7 +154,7 @@ func stopAndSend() {
     stopSendToken += 1
     let mine = stopSendToken
     let before = focusedValue()
-    pressWisprKey()
+    pressDictationKey()
     guard before != nil else {
         log("stop+send: can't read the text box, sending after \(stopSendBlind)s")
         DispatchQueue.main.asyncAfter(deadline: .now() + stopSendBlind) {
@@ -182,14 +268,14 @@ func claudeScrollTarget() -> CGPoint? {
     return CGPoint(x: origin.x + size.width / 2, y: max(0, origin.y - 200))
 }
 
-func scrollPixels(_ px: Int) {
+func scrollPixels(_ px: Int, underPointer: Bool = false) {
     let signed = flipScroll ? -px : px
     guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                            wheel1: Int32(signed), wheel2: 0, wheel3: 0) else { return }
     // macOS scrolls whatever is under the event's location (and moves the pointer there),
     // so aim at the pane you're typing in. After the first event the pointer is over that
     // pane, and later scrolls leave it alone.
-    if let target = claudeScrollTarget() { ev.location = target }
+    if !underPointer, let target = claudeScrollTarget() { ev.location = target }
     ev.post(tap: .cghidEventTap)
 }
 
@@ -198,21 +284,58 @@ final class WatchLink: NSObject, CBPeripheralManagerDelegate {
     let key: SymmetricKey
     var manager: CBPeripheralManager!
     var lastCounter: UInt64 = UInt64(prefs.object(forKey: "watchLastCounter") as? Int64 ?? 0)
+    var statusChar: CBMutableCharacteristic?
+    var subscribers = 0
+    var listening = false
+    var statusTimer: Timer?
+
+    var sawOff = false
 
     init(key: Data) {
         self.key = SymmetricKey(data: key)
         super.init()
         manager = CBPeripheralManager(delegate: self, queue: .main)
+        // After the Mac sleeps, its Bluetooth can come back in a state where the helper still
+        // advertises but the Watch can't connect (stuck on "Connecting" until the helper was
+        // restarted). So start the Bluetooth side over after every wake.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+                                                          object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self?.restart("Mac woke up") }
+        }
+    }
+
+    // Throw away the Bluetooth peripheral and make a new one (what restarting the helper did).
+    func restart(_ reason: String) {
+        log("watch link: starting over (\(reason))")
+        if mouseHeld { setButton(down: false) }
+        statusTimer?.invalidate(); statusTimer = nil
+        subscribers = 0
+        sawOff = false
+        if manager.state == .poweredOn { manager.stopAdvertising(); manager.removeAllServices() }
+        manager.delegate = nil
+        manager = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            self.manager = CBPeripheralManager(delegate: self, queue: .main)
+        }
     }
 
     func peripheralManagerDidUpdateState(_ p: CBPeripheralManager) {
+        guard p === manager else { return }
         log("watch link: bluetooth state \(p.state.rawValue)" + (p.state == .unauthorized ? " (allow Bluetooth for WisprRing in Privacy & Security)" : ""))
-        guard p.state == .poweredOn else { return }
+        guard p.state == .poweredOn else {
+            if p.state == .poweredOff || p.state == .resetting { sawOff = true }
+            return
+        }
+        // Bluetooth was off and is back: start over rather than reuse this peripheral.
+        if sawOff { restart("bluetooth came back"); return }
         let ch = CBMutableCharacteristic(type: watchCommandUUID,
                                          properties: [.write, .writeWithoutResponse],
                                          value: nil, permissions: [.writeable])
         let svc = CBMutableService(type: watchServiceUUID, primary: true)
-        svc.characteristics = [ch]
+        let st = CBMutableCharacteristic(type: watchStatusUUID, properties: [.read, .notify],
+                                         value: nil, permissions: [.readable])
+        statusChar = st
+        svc.characteristics = [ch, st]
         p.removeAllServices()
         p.add(svc)
     }
@@ -221,6 +344,44 @@ final class WatchLink: NSObject, CBPeripheralManagerDelegate {
         if let error { log("watch link: add service failed: \(error)"); return }
         p.startAdvertising([CBAdvertisementDataServiceUUIDsKey: [watchServiceUUID],
                             CBAdvertisementDataLocalNameKey: "WisprRing"])
+    }
+
+    // Status: checked 4 times a second while a Watch is listening for it, sent only on change.
+    func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didSubscribeTo ch: CBCharacteristic) {
+        subscribers += 1
+        // Ask for the fastest link (shorter gaps between Bluetooth exchanges) so the trackpad
+        // and Crown feel snappier. The Watch decides; it may not grant it.
+        p.setDesiredConnectionLatency(.low, for: central)
+        listening = dictationIsListening()
+        sendStatus()
+        if statusTimer == nil {
+            statusTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in self?.pollStatus() }
+        }
+    }
+
+    func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom ch: CBCharacteristic) {
+        subscribers = max(0, subscribers - 1)
+        if subscribers == 0 { statusTimer?.invalidate(); statusTimer = nil }
+    }
+
+    func peripheralManager(_ p: CBPeripheralManager, didReceiveRead r: CBATTRequest) {
+        r.value = Data([dictationIsListening() ? 1 : 0])
+        p.respond(to: r, withResult: .success)
+    }
+
+    func peripheralManagerIsReady(toUpdateSubscribers p: CBPeripheralManager) { sendStatus() }
+
+    func pollStatus() {
+        let now = dictationIsListening()
+        guard now != listening else { return }
+        listening = now
+        log("dictation status: \(now ? "listening" : "stopped")")
+        sendStatus()
+    }
+
+    func sendStatus() {
+        guard let st = statusChar else { return }
+        _ = manager.updateValue(Data([listening ? 1 : 0]), for: st, onSubscribedCentrals: nil)
     }
 
     func peripheralManagerDidStartAdvertising(_ p: CBPeripheralManager, error: Error?) {
@@ -239,25 +400,31 @@ final class WatchLink: NSObject, CBPeripheralManagerDelegate {
     @discardableResult
     func handle(_ d: Data) -> Bool {
         let b = [UInt8](d)
-        guard b.count == 26 else { log("watch: bad packet length \(b.count)"); return false }
-        let body = Data(b[0..<10])
-        let mac = Data(b[10..<26])
+        guard b.count == 26 || b.count == 27 else { log("watch: bad packet length \(b.count)"); return false }
+        let n = b.count - 16   // body length: 10, or 11 with arg2
+        let body = Data(b[0..<n])
+        let mac = Data(b[n..<b.count])
         let expect = Data(HMAC<SHA256>.authenticationCode(for: body, using: key)).prefix(16)
         guard mac == expect else { log("watch: rejected packet (bad signature)"); return false }
-        let counter = b[2..<10].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        let counter = b[(n - 8)..<n].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
         guard counter > lastCounter else { log("watch: rejected packet (replayed)"); return false }
         lastCounter = counter
         prefs.set(Int64(bitPattern: counter), forKey: "watchLastCounter")
         guard let cmd = WatchCommand(rawValue: b[0]) else { log("watch: unknown command \(b[0])"); return false }
         let arg = Int(Int8(bitPattern: b[1]))
-        if cmd != .scroll { log("watch: \(cmd)") }
+        let arg2 = n == 11 ? Int(Int8(bitPattern: b[2])) : 0
+        if cmd != .scroll && cmd != .move { log("watch: \(cmd)" + (cmd == .click || cmd == .button ? " \(arg)" : "")) }
+        lastTrackpadPacket = Date()
         switch cmd {
-        case .toggle: pressWisprKey()
+        case .toggle: pressDictationKey()
         case .stopAndSend: stopAndSend()
         case .enter: pressEnter()
         case .escape: pressEscape()
         case .clear: clearText()
-        case .scroll: scrollPixels(arg * 4)
+        case .scroll: scrollPixels(arg * 4, underPointer: arg2 == 1)
+        case .move: movePointer(dx: arg, dy: arg2)
+        case .click: clickPointer(arg)
+        case .button: setButton(down: arg == 1)
         case .nextBox: nextClaudeBox(back: arg == 1)
         }
         return true
