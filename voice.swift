@@ -3,6 +3,7 @@
 //   send phrase   (dictation listening)  → stop, remove the phrase from the text, press Enter
 //   cancel phrase (dictation listening)  → stop and throw it away (Escape)
 //   next phrase   (dictation idle)       → jump to the next Claude message box
+//   scroll up / scroll down (dictation idle) → scroll the conversation about a third of a screen
 // It uses Apple's on-device speech recognition and the Mac's built-in mic (so AirPods aren't
 // held open in call mode). Modes: off, log (only writes "heard ..." to the log), on.
 // Nothing it hears is written anywhere except which phrase matched.
@@ -22,9 +23,12 @@ enum VoiceMode: String, CaseIterable {
 let voiceNotification = Notification.Name("local.wisprring.voice")
 
 var voiceStartPhrase: String { prefs.string(forKey: "voiceStartPhrase") ?? "dictate" }
-var voiceSendPhrase: String { prefs.string(forKey: "voiceSendPhrase") ?? "send it now" }
+var voiceSendPhrase: String { prefs.string(forKey: "voiceSendPhrase") ?? "over and out" }
 var voiceNextPhrase: String { prefs.string(forKey: "voiceNextPhrase") ?? "next chat" }
-var voiceCancelPhrase: String { prefs.string(forKey: "voiceCancelPhrase") ?? "scratch that now" }
+var voiceScrollUpPhrase: String { prefs.string(forKey: "voiceScrollUpPhrase") ?? "scroll up" }
+var voiceScrollDownPhrase: String { prefs.string(forKey: "voiceScrollDownPhrase") ?? "scroll down" }
+let voiceScrollAmount = setting("voiceScrollPixels", 400)
+var voiceCancelPhrase: String { prefs.string(forKey: "voiceCancelPhrase") ?? "abort abort" }
 let voicePause = Double(setting("voicePauseMs", 400)) / 1000          // quiet time after the send/cancel phrase
 let voiceStartPause = Double(setting("voiceStartPauseMs", 150)) / 1000
 
@@ -53,7 +57,7 @@ func trailingLeftoverLength(_ text: String, _ phrase: String) -> Int {
     func close(_ a: String, _ b: String) -> Bool {
         if a == b { return true }
         let x = Array(a), y = Array(b)
-        guard abs(x.count - y.count) <= 1, min(x.count, y.count) >= 3 else { return false }
+        guard abs(x.count - y.count) <= 1, min(x.count, y.count) >= 2 else { return false }
         var d = Array(0...y.count)
         for i in 1...x.count {
             var prev = d[0]; d[0] = i
@@ -221,7 +225,7 @@ final class VoiceWords {
                        self.wordCount, self.engine.isRunning ? "running" : "STOPPED", dictationIsListening() ? "listening" : "idle"))
             self.level = 0; self.buffers = 0
         }
-        log("voice: listening (\(VoiceMode.current.rawValue)) for \"\(voiceStartPhrase)\" / \"\(voiceSendPhrase)\" / \"\(voiceCancelPhrase)\" / \"\(voiceNextPhrase)\"")
+        log("voice: listening (\(VoiceMode.current.rawValue)) for \"\(voiceStartPhrase)\" / \"\(voiceSendPhrase)\" / \"\(voiceCancelPhrase)\" / \"\(voiceNextPhrase)\" / \"\(voiceScrollUpPhrase)\" / \"\(voiceScrollDownPhrase)\"")
     }
 
     // Fires for our own mic choice too, so only restart if the engine actually stopped,
@@ -261,7 +265,7 @@ final class VoiceWords {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
-        req.contextualStrings = [voiceStartPhrase, voiceSendPhrase, voiceCancelPhrase, voiceNextPhrase]
+        req.contextualStrings = [voiceStartPhrase, voiceSendPhrase, voiceCancelPhrase, voiceNextPhrase, voiceScrollUpPhrase, voiceScrollDownPhrase]
         lock.lock(); request?.endAudio(); request = req; lock.unlock()
         task = recognizer.recognitionTask(with: req) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
@@ -284,7 +288,8 @@ final class VoiceWords {
         wordCount = w.count
         let listening = dictationIsListening()
         let options: [(String, String)] = listening ? [("send", voiceSendPhrase), ("cancel", voiceCancelPhrase)]
-                                                    : [("start", voiceStartPhrase), ("next", voiceNextPhrase)]
+                                                    : [("start", voiceStartPhrase), ("next", voiceNextPhrase),
+                                                       ("scrollUp", voiceScrollUpPhrase), ("scrollDown", voiceScrollDownPhrase)]
         guard let (kind, phrase) = options.first(where: { let p = words($0.1); return !p.isEmpty && w.suffix(p.count) == ArraySlice(p) })
         else { return }
         let item = DispatchWorkItem { [weak self] in self?.fire(kind, phrase, gen) }
@@ -316,6 +321,13 @@ final class VoiceWords {
                 guard let p = claudeScrollTarget() else { return }
                 CGWarpMouseCursorPosition(p)
                 CGAssociateMouseAndMouseCursorPosition(1)
+            }
+        case "scrollUp", "scrollDown":
+            guard !listening else { break }
+            // Smooth, in small steps, aimed at the conversation of the box you're in (like the Crown).
+            let steps = 12, step = voiceScrollAmount / steps * (kind == "scrollUp" ? 1 : -1)
+            for i in 0..<steps {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.012) { scrollPixels(step) }
             }
         default: break
         }

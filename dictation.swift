@@ -65,6 +65,10 @@ final class DictationMenu: NSObject, NSMenuDelegate {
                               action: nil, keyEquivalent: "")
         hint.isEnabled = false
         menu.addItem(hint)
+        let hint2 = NSMenuItem(title: "and \u{201C}\(voiceScrollUpPhrase)\u{201D} / \u{201C}\(voiceScrollDownPhrase)\u{201D}",
+                               action: nil, keyEquivalent: "")
+        hint2.isEnabled = false
+        menu.addItem(hint2)
     }
 
     @objc private func chooseVoice(_ sender: NSMenuItem) {
