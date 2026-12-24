@@ -4,6 +4,7 @@
 //   Swipe left     Listening: cancel (Escape) Ready/Typed: clear the box
 //   Swipe up       focus the next Claude message box (split view and other windows)
 //   Swipe down     trackpad mode (TrackpadView)
+//   Double tap     (pinch, Series 9 and later) start; while listening, stop and send
 //   Digital Crown  scroll
 import SwiftUI
 import WatchKit
@@ -51,7 +52,7 @@ struct RemoteView: View {
                 VStack(spacing: 0) {
                     header
                     Spacer(minLength: 0)
-                    bigButton.offset(x: drag, y: lift)
+                    doubleTapTarget.offset(x: drag, y: lift)
                     Spacer(minLength: 0)
                     footer
                 }
@@ -183,6 +184,25 @@ struct RemoteView: View {
         }
         .font(.system(size: 13, weight: .semibold))
         .opacity(drag == 0 ? 1 : 0)
+    }
+
+    // Double tap (pinching thumb and finger, Series 9 and later) presses the big button:
+    // while listening it stops and sends; otherwise it starts dictating.
+    // Touches still go to the screen-wide gesture, so the Button only serves the double tap.
+    @ViewBuilder private var doubleTapTarget: some View {
+        if #available(watchOS 11.0, *) {
+            Button(action: doubleTapped) { bigButton }
+                .buttonStyle(.plain)
+                .allowsHitTesting(false)
+                .handGestureShortcut(.primaryAction)
+        } else {
+            bigButton
+        }
+    }
+
+    private func doubleTapped() {
+        guard drag == 0, lift == 0 else { return }   // ignore it mid-swipe
+        if phase == .listening { swiped(right: true) } else { tap() }
     }
 
     @ViewBuilder private var bigButton: some View {

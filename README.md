@@ -81,6 +81,7 @@ Bluetooth to the helper.
 | Swipe up | Next Claude message box | Next Claude message box |
 | Swipe down | Trackpad mode | Trackpad mode |
 | Turn the Crown | Scroll | Scroll |
+| Double tap (pinch, Series 9 and later) | Stop and send | Start talking |
 
 In Claude, the Crown scrolls the conversation of the box you're typing in (the pointer
 moves over that pane once), not whatever is under the pointer.
@@ -103,7 +104,13 @@ Setup:
    **Bluetooth** for WisprRing when macOS asks.
 2. `cd watch && cp Local.xcconfig.example Local.xcconfig`, fill in your team ID and a
    bundle ID, then `xcodegen` (`brew install xcodegen`) and open `WisprWatch.xcodeproj`.
-3. Run it on your Watch from Xcode (turn on Developer Mode on the Watch when asked).
+3. Run it on your Watch. With Xcode 27: turn on Developer Mode on the iPhone and
+   connect it to the Mac, open **Product → Destination → Manage Devices** (Device Hub),
+   click **+ → Pair Nearby Device…** and leave that window open. The Watch's
+   **Settings → Privacy & Security → Developer Mode** switch appears only then. Turn it
+   on, accept the pairing, then run the **WisprWatch Watch App** scheme on the Watch.
+   Keep the Watch on your wrist meanwhile: with Wrist Detection on, it locks as soon as
+   you take it off, and a locked Watch is hidden from the Mac.
    Older Watches (Series 5 and earlier on watchOS 10) may never show up in newer
    Xcode versions; install through TestFlight instead: archive the `WisprWatch` scheme
    for "Any iOS Device" (the project wraps the Watch app in an empty iOS container,
