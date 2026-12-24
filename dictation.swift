@@ -50,6 +50,25 @@ final class DictationMenu: NSObject, NSMenuDelegate {
             i.state = app == .current ? .on : .off
             menu.addItem(i)
         }
+        menu.addItem(.separator())
+        let voice = NSMenuItem(title: "Voice words", action: nil, keyEquivalent: "")
+        voice.isEnabled = false
+        menu.addItem(voice)
+        for m in VoiceMode.allCases {
+            let i = NSMenuItem(title: m.title, action: #selector(chooseVoice(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = m.rawValue
+            i.state = m == .current ? .on : .off
+            menu.addItem(i)
+        }
+        let hint = NSMenuItem(title: "Say \u{201C}\(voiceStartPhrase)\u{201D}, \u{201C}\(voiceSendPhrase)\u{201D}, \u{201C}\(voiceCancelPhrase)\u{201D} or \u{201C}\(voiceNextPhrase)\u{201D}",
+                              action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        menu.addItem(hint)
+    }
+
+    @objc private func chooseVoice(_ sender: NSMenuItem) {
+        if let m = (sender.representedObject as? String).flatMap(VoiceMode.init) { VoiceWords.shared.setMode(m) }
     }
 
     @objc private func choose(_ sender: NSMenuItem) {

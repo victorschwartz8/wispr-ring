@@ -150,12 +150,14 @@ let stopSendSettle = Double(setting("stopSendSettleMs", 350)) / 1000      // tex
 let stopSendBlind = Double(setting("stopSendBlindMs", 2000)) / 1000       // wait used when the box can't be read
 var stopSendToken = 0
 
-func stopAndSend() {
+// trim: a spoken send phrase to delete from the end of the text before pressing Enter.
+func stopAndSend(trim: String? = nil) {
     stopSendToken += 1
     let mine = stopSendToken
     let before = focusedValue()
     pressDictationKey()
     guard before != nil else {
+        if trim != nil { log("stop+send: can't read the text box, so can't remove the send phrase; not sending"); NSSound.beep(); return }
         log("stop+send: can't read the text box, sending after \(stopSendBlind)s")
         DispatchQueue.main.asyncAfter(deadline: .now() + stopSendBlind) {
             if stopSendToken == mine { pressEnter() }
@@ -171,6 +173,15 @@ func stopAndSend() {
         if now != last { last = now; lastChange = Date() }
         if let lc = lastChange, Date().timeIntervalSince(lc) >= stopSendSettle {
             log("stop+send: text landed after \(String(format: "%.2f", Date().timeIntervalSince(started)))s")
+            if let trim {
+                // We heard the phrase, so send even if the dictation app changed or dropped it.
+                let text = last ?? ""
+                var n = trailingPhraseLength(text, trim) ?? 0
+                if n == 0 { n = trailingLeftoverLength(text, trim); log("stop+send: phrase not at the end as said; removing \(n) leftover characters") }
+                if n > 0 { pressBackspace(n) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + (n > 0 ? 0.08 : 0)) { if stopSendToken == mine { pressEnter() } }
+                return
+            }
             pressEnter(); return
         }
         if Date().timeIntervalSince(started) > stopSendTimeout {

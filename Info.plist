@@ -9,6 +9,8 @@
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>WisprRing listens for the WisprWatch app on your Apple Watch.</string>
+  <key>NSMicrophoneUsageDescription</key><string>WisprRing listens on-device for your start and send phrases.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>WisprRing recognizes your start and send phrases on this Mac; nothing is sent anywhere.</string>
   <key>LSUIElement</key><true/>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict>

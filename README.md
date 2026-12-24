@@ -125,6 +125,28 @@ Stop-and-send timing can be tuned with `stopSendSettleMs` (default 350),
 `stopSendTimeoutMs` (8000) and `stopSendBlindMs` (2000, used when the text box can't
 be read).
 
+## Voice words (hands-free start and send)
+
+The helper can listen all the time for four phrases, using Apple's on-device speech
+recognition and the Mac's built-in mic (so AirPods aren't held open). Nothing it hears
+leaves the Mac or is written down, except which phrase matched.
+
+| Say | When | It does |
+|---|---|---|
+| "dictate" | dictation is off | starts Wispr or Granola |
+| "…send it now" | at the end, while dictating | stops, removes the phrase from the text, presses Enter |
+| "…scratch that now" | at the end, while dictating | stops and throws it away (Escape) |
+| "next chat" | dictation is off | jumps to the next Claude message box (like swiping up) |
+
+Choose **Off**, **Test (log only)** or **On** under Voice words in the menu bar Watch icon,
+or run `~/Applications/WisprRing.app/Contents/MacOS/WisprRing --voice off|log|on`.
+Test mode only plays a pop and writes `voice: heard … phrase` to the log, so you can see
+how often it would fire by mistake before letting it press keys. The first time, allow
+the microphone and speech recognition when macOS asks. The orange mic dot stays on while
+it's listening. The send phrase only fires after a short pause, and only if the text box
+can be read. If the dictation app rewrote or dropped the phrase, it removes what's left
+of it (only when "send" or something close is there) and sends anyway.
+
 ## Files
 
 - App: `~/Applications/WisprRing.app`
@@ -142,6 +164,11 @@ defaults write local.wisprring wisprKeyCode -int 13    # Wispr key's macOS key c
 defaults write local.wisprring wisprModifiers -int 3   # 1 control + 2 option + 4 command + 8 shift
 defaults write local.wisprring granolaKeyCode -int 5   # Granola key's macOS key code (5 = G)
 defaults write local.wisprring granolaModifiers -int 3 # same numbering as above
+defaults write local.wisprring voiceStartPhrase "dictate"   # voice words phrases
+defaults write local.wisprring voiceSendPhrase "send it now"
+defaults write local.wisprring voiceCancelPhrase "scratch that now"
+defaults write local.wisprring voiceNextPhrase "next chat"
+defaults write local.wisprring voicePauseMs -int 400   # quiet time after send/cancel before acting
 launchctl kickstart -k gui/$(id -u)/local.wisprring    # restart to apply
 ```
 

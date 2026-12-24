@@ -227,6 +227,15 @@ if let i = CommandLine.arguments.firstIndex(of: "--use") {
     exit(0)
 }
 
+// ---- Voice words of the running helper: WisprRing --voice off|log|on ----
+if let i = CommandLine.arguments.firstIndex(of: "--voice") {
+    guard i + 1 < CommandLine.arguments.count, let m = VoiceMode(rawValue: CommandLine.arguments[i + 1].lowercased()) else {
+        print("usage: WisprRing --voice off|log|on"); exit(1)
+    }
+    DistributedNotificationCenter.default().postNotificationName(voiceNotification, object: m.rawValue, userInfo: nil, deliverImmediately: true)
+    exit(0)
+}
+
 // ---- Startup ----
 log("WisprRing starting (pid \(ProcessInfo.processInfo.processIdentifier))")
 let listen = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
@@ -252,4 +261,5 @@ if openResult != kIOReturnSuccess {
 startWatchLink()
 NSApplication.shared.setActivationPolicy(.accessory)   // menu bar icon only, no Dock icon
 DictationMenu.shared.setUp()
+VoiceWords.shared.setUp()
 NSApplication.shared.run()
