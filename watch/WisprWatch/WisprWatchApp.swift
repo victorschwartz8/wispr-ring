@@ -1,10 +1,15 @@
 import SwiftUI
+import WidgetKit
 
 @main
 struct WisprWatchApp: App {
     @StateObject private var link = Link()
     @StateObject private var keepAlive = KeepAlive()
     @Environment(\.scenePhase) private var scenePhase
+
+    // The complication's timeline never changes, so watchOS keeps showing its old drawing
+    // after an update. Ask it to redraw whenever the app starts.
+    init() { WidgetCenter.shared.reloadAllTimelines() }
 
     var body: some Scene {
         WindowGroup {

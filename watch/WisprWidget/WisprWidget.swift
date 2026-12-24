@@ -30,9 +30,8 @@ struct MicComplication: View {
             case .accessoryCorner:
                 Image(systemName: "mic.fill").font(.system(size: 20, weight: .bold))
                     .foregroundStyle(wisprYellow).widgetAccentable()
-                    .widgetLabel("Wispr")
             case .accessoryInline:
-                Label("Wispr", systemImage: "mic.fill")
+                Image(systemName: "mic.fill")   // icon only, to take less room
             default:   // rectangular
                 HStack(spacing: 8) {
                     Image(systemName: "mic.fill").font(.system(size: 22, weight: .bold))
