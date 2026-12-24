@@ -3,13 +3,24 @@
 //
 // watchOS only lets an app run in the background during an "extended runtime session".
 // We use the physical-therapy kind (runs in the background, up to 1 hour) and manage it as a
-// rolling window: every use pushes the end back to `idleMinutes` from now; once that passes
-// without use, we end the session ourselves and the app sleeps normally again.
+// rolling window: every use pushes the end back; once that passes without use, we end the
+// session ourselves and the app sleeps normally again. The window is dynamic: 2 minutes after
+// a one-off use, plus a minute for every use in the last 15 minutes, up to 10 minutes.
 import Foundation
 import WatchKit
 
 final class KeepAlive: NSObject, ObservableObject, WKExtendedRuntimeSessionDelegate {
-    static let idleMinutes = 10.0
+    static let minMinutes = 2.0, maxMinutes = 10.0
+    private var uses: [Date] = []
+
+    /// How long to stay up after this use: busier recently = longer.
+    private func idleMinutes() -> Double {
+        let now = Date()
+        uses = uses.filter { now.timeIntervalSince($0) < 15 * 60 }
+        // Count separate moments of use, not every swipe/scroll packet (at most one per 20 s).
+        if uses.last.map({ now.timeIntervalSince($0) > 20 }) ?? true { uses.append(now) }
+        return min(KeepAlive.maxMinutes, KeepAlive.minMinutes + Double(uses.count - 1))
+    }
 
     @Published private(set) var running = false
     /// Called when the window runs out (so the link can hang up and save battery).
@@ -22,7 +33,7 @@ final class KeepAlive: NSObject, ObservableObject, WKExtendedRuntimeSessionDeleg
 
     /// Call on every use (wrist raise, tap, swipe, Crown).
     func touch() {
-        deadline = Date().addingTimeInterval(KeepAlive.idleMinutes * 60)
+        deadline = Date().addingTimeInterval(idleMinutes() * 60)
         let active = WKApplication.shared().applicationState == .active
         // A session can only be started while the app is on screen. Sessions also end after
         // an hour, so replace an old one while we can, before it runs out.

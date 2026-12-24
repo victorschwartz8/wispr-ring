@@ -116,8 +116,10 @@ Setup:
    for "Any iOS Device" (the project wraps the Watch app in an empty iOS container,
    which App Store Connect requires), upload it, add yourself to an internal TestFlight
    group, then install from the TestFlight app on the iPhone.
-4. On the iPhone's Watch app → General → Return to Clock, choose **After 1 hour** and
-   turn on **Return to App** for WisprWatch, so raising your wrist shows the remote.
+4. On the iPhone's Watch app → General → Return to Clock, choose **After 2 minutes** and
+   turn on **Return to App** for WisprWatch. The app keeps itself in front after you use
+   it: 2 minutes after a one-off use, a minute longer for each use in the last 15 minutes,
+   up to 10. After that, the watch face comes back as usual.
 5. Optional: add the **WisprWatch** complication (a yellow mic) to your watch face, or to
    the Smart Stack's complications widget, for a one-tap way back to the remote.
 
