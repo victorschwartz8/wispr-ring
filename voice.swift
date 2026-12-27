@@ -136,10 +136,19 @@ final class VoiceWords {
     private var buffers = 0
     private var wordCount = 0
     private var debugTimer: Timer?
+    // Watchdog: the mic feed can stall (after sleep or a device change) while the engine still
+    // says it's running. If no audio arrives for a few seconds, restart the listener.
+    private var lastBuffer = Date()       // written on the audio thread; a rough time is fine
+    private var watchdog: Timer?
 
     func setUp() {
         DistributedNotificationCenter.default().addObserver(forName: voiceNotification, object: nil, queue: .main) { [weak self] n in
             if let m = (n.object as? String).flatMap(VoiceMode.init) { self?.setMode(m) }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.running else { return }
+            log("voice: Mac woke, restarting the listener")
+            self.stop(); self.apply()
         }
         apply()
     }
@@ -209,6 +218,7 @@ final class VoiceWords {
                 self.level = max(self.level, (sum / Float(out.frameLength)).squareRoot())
                 self.buffers += 1
             }
+            self.lastBuffer = Date()
         }
         NotificationCenter.default.addObserver(self, selector: #selector(configChanged),
                                                name: .AVAudioEngineConfigurationChange, object: engine)
@@ -217,7 +227,14 @@ final class VoiceWords {
             input.removeTap(onBus: 0); return
         }
         running = true
+        lastBuffer = Date()
         newTask()
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            guard let self, self.running, Date().timeIntervalSince(self.lastBuffer) > 5 else { return }
+            log("voice: no audio for 5 s, restarting the listener")
+            self.stop(); self.apply()
+        }
         debugTimer?.invalidate()
         debugTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             guard let self, prefs.bool(forKey: "voiceDebug") else { return }
@@ -245,7 +262,7 @@ final class VoiceWords {
         guard running else { return }
         running = false
         generation += 1
-        restartTimer?.invalidate(); pending?.cancel(); debugTimer?.invalidate()
+        restartTimer?.invalidate(); pending?.cancel(); debugTimer?.invalidate(); watchdog?.invalidate()
         task?.cancel(); task = nil
         lock.lock(); request?.endAudio(); request = nil; lock.unlock()
         NotificationCenter.default.removeObserver(self, name: .AVAudioEngineConfigurationChange, object: engine)
