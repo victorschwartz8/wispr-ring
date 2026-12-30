@@ -258,6 +258,22 @@ if openResult != kIOReturnSuccess {
     openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
     log("open (shared) result: \(String(format: "0x%08x", openResult))\(openResult == kIOReturnSuccess ? " (ok) - volume key will also reach macOS" : "")")
 }
+// Freeze guard: if the main thread stops responding for 30 s (an audio or Bluetooth call that
+// never returns), quit so launchd starts a fresh copy and the Watch link comes back.
+// DispatchTime doesn't advance while the Mac sleeps, so sleep can't trip it.
+var mainHeartbeat = DispatchTime.now()
+let freezeGuard = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+freezeGuard.schedule(deadline: .now() + 5, repeating: 5)
+freezeGuard.setEventHandler {
+    DispatchQueue.main.async { mainHeartbeat = DispatchTime.now() }
+    let stuck = Double(DispatchTime.now().uptimeNanoseconds &- mainHeartbeat.uptimeNanoseconds) / 1e9
+    if stuck > 30 {
+        log("main thread stuck for \(Int(stuck)) s, quitting so launchd restarts the helper")
+        exit(1)
+    }
+}
+freezeGuard.resume()
+
 startWatchLink()
 NSApplication.shared.setActivationPolicy(.accessory)   // menu bar icon only, no Dock icon
 DictationMenu.shared.setUp()

@@ -140,6 +140,10 @@ final class VoiceWords {
     // says it's running. If no audio arrives for a few seconds, restart the listener.
     private var lastBuffer = Date()       // written on the audio thread; a rough time is fine
     private var watchdog: Timer?
+    // Back off when the mic keeps failing (asleep, lid closed, Bluetooth cycling):
+    // 5 s, 10 s, 20 s ... up to 5 min between restarts. Hammering it once froze the helper.
+    private var stallRestarts = 0
+    private var lastStallRestart = Date.distantPast
 
     func setUp() {
         DistributedNotificationCenter.default().addObserver(forName: voiceNotification, object: nil, queue: .main) { [weak self] n in
@@ -231,8 +235,15 @@ final class VoiceWords {
         newTask()
         watchdog?.invalidate()
         watchdog = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            guard let self, self.running, Date().timeIntervalSince(self.lastBuffer) > 5 else { return }
-            log("voice: no audio for 5 s, restarting the listener")
+            guard let self, self.running else { return }
+            let quiet = Date().timeIntervalSince(self.lastBuffer)
+            if quiet < 3 && Date().timeIntervalSince(self.lastStallRestart) > 30 { self.stallRestarts = 0 }   // healthy again
+            guard quiet > 5 else { return }
+            let wait = min(300, 5 * pow(2, Double(min(self.stallRestarts, 6))))
+            guard Date().timeIntervalSince(self.lastStallRestart) > wait else { return }
+            self.stallRestarts += 1
+            self.lastStallRestart = Date()
+            log("voice: no audio for \(Int(quiet)) s, restarting the listener (next try in \(Int(min(300, wait * 2))) s if it stays quiet)")
             self.stop(); self.apply()
         }
         debugTimer?.invalidate()
